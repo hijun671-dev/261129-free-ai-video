@@ -167,7 +167,7 @@
 
   <div class="panel">
     <h2>3. 스튜디오에서 영상 만들기</h2>
-    <p class="desc">저장한 프롬프트를 골라 이미지를 만들고, 자막과 움직임을 입혀 세로 영상(720×1280)으로 합성합니다. 이미지는 무료 생성(Pollinations), 합성은 브라우저 안에서 처리돼 서버 비용이 없습니다.</p>
+    <p class="desc">저장한 프롬프트를 골라 이미지를 만들고, 자막과 움직임을 입혀 세로 영상(720×1280)으로 합성합니다. 합성은 브라우저 안에서 처리돼 서버 비용이 없습니다. 이미지는 무료 Pollinations로 만들며, 설정에 무료 키를 넣으면 빠르고, 키가 없으면 익명 무료 경로(장면당 최대 45초 대기)를 씁니다.</p>
     <div id="studioInfo" class="empty">보관함에서 "스튜디오로"를 누르거나, 위에서 프롬프트를 새로 만들어 주세요.</div>
     <div id="studioBody" style="display:none">
       <div class="checks">
@@ -192,11 +192,20 @@
   <details class="panel">
     <summary>설정 · 생성 엔진</summary>
     <p class="hint" style="margin-top:10px">
-      기본은 모두 무료입니다. 프롬프트 작성과 이미지 생성은 <b>Pollinations</b>(키 불요), 영상 합성은 이 브라우저가 직접 처리합니다.
+      프롬프트 작성과 이미지 생성은 <b>Pollinations</b>, 영상 합성은 이 브라우저가 직접 처리합니다. 모두 무료입니다.
+      <b>Pollinations 키</b>를 넣으면 이미지가 바로 생성됩니다. 키가 없으면 익명 무료 경로를 쓰는데 장면당 최대 45초씩 기다려야 해서 4장면 기준 3분 정도 걸립니다. 무료 키는 enter.pollinations.ai/keys에서 발급됩니다.
       <b>Gemini API 키</b>를 넣으면 프롬프트 품질이 좋아집니다. 무료 키는 aistudio.google.com에서 발급됩니다.
     </p>
-    <label class="f" for="gkey">Gemini API 키 (선택)</label>
-    <input type="password" id="gkey" placeholder="비워 두면 무료 Pollinations 모델 사용" autocomplete="off">
+    <label class="f" for="pkey">Pollinations API 키 (이미지 생성, 무료)</label>
+    <input type="password" id="pkey" placeholder="비워 두면 익명 무료 경로 (느림)" autocomplete="off">
+    <label class="f" for="pmodel">이미지 모델</label>
+    <select id="pmodel">
+      <option value="tongyi-mai/z-image-turbo">z-image-turbo (빠름)</option>
+      <option value="microsoft/mai-image-2.7-flash">MAI Image 2.7 Flash</option>
+      <option value="black-forest-labs/flux.1.1-pro">FLUX 1.1 Pro (고품질)</option>
+    </select>
+    <label class="f" for="gkey">Gemini API 키 (프롬프트 생성, 선택)</label>
+    <input type="password" id="gkey" placeholder="비워 두면 무료 Pollinations 텍스트 모델 사용" autocomplete="off">
     <label class="f" for="gmodel">Gemini 모델</label>
     <input type="text" id="gmodel" value="gemini-3-flash-preview">
     <div class="checks">
@@ -232,17 +241,26 @@ function saveSettingsPatch(patch){
 (function initSettings(){
   const s = loadSettings();
   if (s.saveKey && s.geminiKey) $("#gkey").value = s.geminiKey;
+  if (s.saveKey && s.polliKey) $("#pkey").value = s.polliKey;
   if (s.geminiModel) $("#gmodel").value = s.geminiModel;
+  if (s.polliModel) $("#pmodel").value = s.polliModel;
   $("#gsave").checked = !!s.saveKey;
 })();
 $("#btnSaveKey").addEventListener("click", () => {
   const save = $("#gsave").checked;
-  saveSettingsPatch({ geminiKey: save ? $("#gkey").value.trim() : "", saveKey: save, geminiModel: $("#gmodel").value.trim() || "gemini-3-flash-preview" });
+  saveSettingsPatch({
+    geminiKey: save ? $("#gkey").value.trim() : "",
+    polliKey: save ? $("#pkey").value.trim() : "",
+    saveKey: save,
+    geminiModel: $("#gmodel").value.trim() || "gemini-3-flash-preview",
+    polliModel: $("#pmodel").value
+  });
   keyStatus(save ? "저장했습니다. 이 기기의 브라우저에만 보관됩니다." : "이번 세션에만 키를 사용합니다. (저장 체크 꺼짐)", "ok");
 });
 $("#btnDelKey").addEventListener("click", () => {
   $("#gkey").value = "";
-  saveSettingsPatch({ geminiKey: "", saveKey: false });
+  $("#pkey").value = "";
+  saveSettingsPatch({ geminiKey: "", polliKey: "", saveKey: false });
   $("#gsave").checked = false;
   keyStatus("삭제했습니다.", "ok");
 });
@@ -252,6 +270,12 @@ function activeGeminiKey(){
   if (typed) return typed;
   const s = loadSettings();
   return s.saveKey && s.geminiKey ? s.geminiKey : "";
+}
+function activePolliKey(){
+  const typed = $("#pkey").value.trim();
+  if (typed) return typed;
+  const s = loadSettings();
+  return s.saveKey && s.polliKey ? s.polliKey : "";
 }
 
 /* ---------- status helpers ---------- */
@@ -501,14 +525,81 @@ function imageUrl(s){
   return "https://image.pollinations.ai/prompt/" + encodeURIComponent(s.image) +
     "?width=720&height=1280&nologo=true&seed=" + s.seed;
 }
-function loadImg(url){
+function sleep(ms){ return new Promise((r) => setTimeout(r, ms)); }
+function blobToImg(blob){
   return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
     const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("이미지 로드 실패"));
+    img.onload = () => resolve({ img: img, url: url });
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("이미지 형식 오류")); };
     img.src = url;
   });
+}
+async function fetchLegacyImage(s){
+  const res = await fetch(imageUrl(s));
+  if (res.status === 429 || res.status === 402) {
+    const e = new Error("RATE");
+    e.wait = Math.min(90, Number(res.headers.get("retry-after")) || 45);
+    throw e;
+  }
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const b = await res.blob();
+  if (b.size < 6000 || b.type.indexOf("image") !== 0) {
+    const e = new Error("RATE");
+    e.wait = 45;
+    throw e;
+  }
+  return b;
+}
+async function fetchKeyedImage(s, key){
+  const res = await fetch("https://gen.pollinations.ai/v1/images/generations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key },
+    body: JSON.stringify({ model: $("#pmodel").value, prompt: s.image, size: "720x1280" })
+  });
+  if (res.status === 401 || res.status === 403) throw new Error("Pollinations 키가 유효하지 않습니다. 설정을 확인해 주세요.");
+  if (res.status === 429) {
+    const e = new Error("RATE");
+    e.wait = Math.min(60, Number(res.headers.get("retry-after")) || 20);
+    throw e;
+  }
+  if (!res.ok) throw new Error("Pollinations 오류 " + res.status);
+  const data = await res.json();
+  const d = data && data.data && data.data[0];
+  if (d && d.b64_json) {
+    const bin = atob(d.b64_json);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: "image/jpeg" });
+  }
+  if (d && d.url) {
+    const r2 = await fetch(d.url);
+    if (!r2.ok) throw new Error("이미지 다운로드 실패");
+    return await r2.blob();
+  }
+  throw new Error("빈 응답");
+}
+async function genSceneImage(s, onWait){
+  const key = activePolliKey();
+  let lastErr = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const blob = key ? await fetchKeyedImage(s, key) : await fetchLegacyImage(s);
+      return await blobToImg(blob);
+    } catch (e) {
+      lastErr = e;
+      if (e && e.message === "RATE") {
+        if (onWait) onWait(e.wait || 45);
+        await sleep(((e.wait || 45) + 2) * 1000);
+      } else if (e && e.message.indexOf("키가 유효하지") === 0) {
+        throw e;
+      } else {
+        s.seed = Math.floor(Math.random() * 900000) + 1000;
+        await sleep(1500);
+      }
+    }
+  }
+  throw lastErr || new Error("이미지 생성 실패");
 }
 function placeholderImg(i, text){
   const c = document.createElement("canvas");
@@ -557,11 +648,11 @@ async function regenOne(i){
   renderThumbs();
   setStatus($("#studioStatus"), "장면 " + (i + 1) + " 이미지를 다시 만드는 중...", "info");
   try {
-    s.img = await loadImg(imageUrl(s));
-    s.imgUrl = imageUrl(s);
+    const r = await genSceneImage(s, (w) => setStatus($("#studioStatus"), "무료 한도 대기 중... 약 " + w + "초", "info"));
+    s.img = r.img; s.imgUrl = r.url;
     clearStatus($("#studioStatus"));
   } catch (e) {
-    setStatus($("#studioStatus"), "장면 " + (i + 1) + " 생성 실패. 다시 눌러 주세요.", "err");
+    setStatus($("#studioStatus"), "장면 " + (i + 1) + " 생성 실패: " + e.message, "err");
   }
   renderThumbs();
   updateRenderBtn();
@@ -581,25 +672,23 @@ $("#btnImages").addEventListener("click", async () => {
   for (let i = 0; i < total; i++) {
     const s = studioPlan.scenes[i];
     if (s.img) { done++; setBar(done / total * 0.9); continue; }
-    setStatus($("#studioStatus"), "이미지 생성 중... (" + (i + 1) + "/" + total + ") 무료 생성이라 장면당 최대 30초 걸릴 수 있습니다.", "info");
+    const keyMode = !!activePolliKey();
+    setStatus($("#studioStatus"), "이미지 생성 중... (" + (i + 1) + "/" + total + ")" + (keyMode ? "" : " 익명 무료 경로라 장면당 최대 45초 걸립니다."), "info");
     try {
-      s.img = await loadImg(imageUrl(s));
-      s.imgUrl = imageUrl(s);
-    } catch (e1) {
-      try {
-        s.seed = Math.floor(Math.random() * 900000) + 1000;
-        s.img = await loadImg(imageUrl(s));
-        s.imgUrl = imageUrl(s);
-      } catch (e2) {
-        s.img = placeholderImg(i);
-        s.imgUrl = "";
-      }
+      const r = await genSceneImage(s, (w) => setStatus($("#studioStatus"), "무료 한도 대기 중... (" + (i + 1) + "/" + total + ") 약 " + w + "초", "info"));
+      s.img = r.img;
+      s.imgUrl = r.url;
+    } catch (e2) {
+      s.img = placeholderImg(i);
+      s.imgUrl = "";
+      setStatus($("#studioStatus"), "장면 " + (i + 1) + " 실패(" + e2.message + ") → 임시 이미지로 대체했습니다. 해당 장면의 다시 생성을 눌러 주세요.", "err");
     }
     done++;
     setBar(done / total * 0.9);
     renderThumbs();
   }
-  setStatus($("#studioStatus"), "이미지 준비 완료. " + '"영상 만들기"' + "를 눌러 주세요.", "ok");
+  const fails = studioPlan.scenes.filter((s) => !s.imgUrl).length;
+  setStatus($("#studioStatus"), fails ? "완료했지만 실패한 장면 " + fails + "개가 임시 이미지입니다. 해당 장면의 다시 생성을 눌러 주세요." : "이미지 준비 완료. 영상 만들기를 눌러 주세요.", fails ? "err" : "ok");
   btn.disabled = false;
   updateRenderBtn();
 });
