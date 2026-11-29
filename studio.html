@@ -537,9 +537,9 @@ function blobToImg(blob){
 }
 async function fetchLegacyImage(s){
   const res = await fetch(imageUrl(s));
-  if (res.status === 429 || res.status === 402) {
+  if (res.status === 429 || res.status === 402 || res.status >= 500) {
     const e = new Error("RATE");
-    e.wait = Math.min(90, Number(res.headers.get("retry-after")) || 45);
+    e.wait = Math.min(90, Math.max(15, Number(res.headers.get("retry-after")) || 45));
     throw e;
   }
   if (!res.ok) throw new Error("HTTP " + res.status);
@@ -582,7 +582,7 @@ async function fetchKeyedImage(s, key){
 async function genSceneImage(s, onWait){
   const key = activePolliKey();
   let lastErr = null;
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 0; attempt < 6; attempt++) {
     try {
       const blob = key ? await fetchKeyedImage(s, key) : await fetchLegacyImage(s);
       return await blobToImg(blob);
@@ -648,7 +648,7 @@ async function regenOne(i){
   renderThumbs();
   setStatus($("#studioStatus"), "장면 " + (i + 1) + " 이미지를 다시 만드는 중...", "info");
   try {
-    const r = await genSceneImage(s, (w) => setStatus($("#studioStatus"), "무료 한도 대기 중... 약 " + w + "초", "info"));
+    const r = await genSceneImage(s, (w) => setStatus($("#studioStatus"), "무료 서버 혼잡으로 대기 중... 약 " + w + "초", "info"));
     s.img = r.img; s.imgUrl = r.url;
     clearStatus($("#studioStatus"));
   } catch (e) {
@@ -675,20 +675,20 @@ $("#btnImages").addEventListener("click", async () => {
     const keyMode = !!activePolliKey();
     setStatus($("#studioStatus"), "이미지 생성 중... (" + (i + 1) + "/" + total + ")" + (keyMode ? "" : " 익명 무료 경로라 장면당 최대 45초 걸립니다."), "info");
     try {
-      const r = await genSceneImage(s, (w) => setStatus($("#studioStatus"), "무료 한도 대기 중... (" + (i + 1) + "/" + total + ") 약 " + w + "초", "info"));
+      const r = await genSceneImage(s, (w) => setStatus($("#studioStatus"), "무료 서버 혼잡으로 대기 중... (" + (i + 1) + "/" + total + ") 약 " + w + "초", "info"));
       s.img = r.img;
       s.imgUrl = r.url;
     } catch (e2) {
       s.img = placeholderImg(i);
       s.imgUrl = "";
-      setStatus($("#studioStatus"), "장면 " + (i + 1) + " 실패(" + e2.message + ") → 임시 이미지로 대체했습니다. 해당 장면의 다시 생성을 눌러 주세요.", "err");
+      setStatus($("#studioStatus"), "장면 " + (i + 1) + " 실패(" + e2.message + ") → 임시 이미지로 대체했습니다. 해당 장면의 다시 생성을 누르거나, 설정에 무료 Pollinations 키를 넣어 주세요.", "err");
     }
     done++;
     setBar(done / total * 0.9);
     renderThumbs();
   }
   const fails = studioPlan.scenes.filter((s) => !s.imgUrl).length;
-  setStatus($("#studioStatus"), fails ? "완료했지만 실패한 장면 " + fails + "개가 임시 이미지입니다. 해당 장면의 다시 생성을 눌러 주세요." : "이미지 준비 완료. 영상 만들기를 눌러 주세요.", fails ? "err" : "ok");
+  setStatus($("#studioStatus"), fails ? "완료했지만 실패한 장면 " + fails + "개가 임시 이미지입니다. 다시 생성을 누르거나 설정에 무료 Pollinations 키를 넣어 주세요." : "이미지 준비 완료. 영상 만들기를 눌러 주세요.", fails ? "err" : "ok");
   btn.disabled = false;
   updateRenderBtn();
 });
