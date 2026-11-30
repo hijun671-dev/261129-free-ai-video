@@ -174,6 +174,8 @@
         <label><input type="checkbox" id="optSub" checked> 자막 표시</label>
         <label><input type="checkbox" id="optFade" checked> 부드러운 전환</label>
         <label><input type="checkbox" id="optTitle" checked> 제목 화면 표시</label>
+        <label><input type="checkbox" id="optTTS" checked> 자막 내레이션 (Pollinations 키 필요)</label>
+        <label><input type="checkbox" id="optBGM" checked> 밝은 배경음</label>
       </div>
       <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn" id="btnImages">전체 이미지 생성</button>
@@ -203,6 +205,13 @@
       <option value="tongyi-mai/z-image-turbo">z-image-turbo (빠름)</option>
       <option value="microsoft/mai-image-2.7-flash">MAI Image 2.7 Flash</option>
       <option value="black-forest-labs/flux.1.1-pro">FLUX 1.1 Pro (고품질)</option>
+    </select>
+    <label class="f" for="pvoice">내레이션 목소리 (한국어)</label>
+    <select id="pvoice">
+      <option value="ko-KR-Haena">해나 (밝은 여성)</option>
+      <option value="ko-KR-Junho">준호 (밝은 남성)</option>
+      <option value="ko-KR-Harper">하퍼 (차분한 여성)</option>
+      <option value="ko-KR-Grant">그랜트 (차분한 남성)</option>
     </select>
     <label class="f" for="gkey">Gemini API 키 (프롬프트 생성, 선택)</label>
     <input type="password" id="gkey" placeholder="비워 두면 무료 Pollinations 텍스트 모델 사용" autocomplete="off">
@@ -244,6 +253,7 @@ function saveSettingsPatch(patch){
   if (s.saveKey && s.polliKey) $("#pkey").value = s.polliKey;
   if (s.geminiModel) $("#gmodel").value = s.geminiModel;
   if (s.polliModel) $("#pmodel").value = s.polliModel;
+  if (s.polliVoice) $("#pvoice").value = s.polliVoice;
   $("#gsave").checked = !!s.saveKey;
 })();
 $("#btnSaveKey").addEventListener("click", () => {
@@ -253,7 +263,8 @@ $("#btnSaveKey").addEventListener("click", () => {
     polliKey: save ? $("#pkey").value.trim() : "",
     saveKey: save,
     geminiModel: $("#gmodel").value.trim() || "gemini-3-flash-preview",
-    polliModel: $("#pmodel").value
+    polliModel: $("#pmodel").value,
+    polliVoice: $("#pvoice").value
   });
   keyStatus(save ? "저장했습니다. 이 기기의 브라우저에만 보관됩니다." : "이번 세션에만 키를 사용합니다. (저장 체크 꺼짐)", "ok");
 });
@@ -695,7 +706,7 @@ $("#btnImages").addEventListener("click", async () => {
 
 /* ---------- video render ---------- */
 function pickMime(){
-  const cands = ["video/mp4;codecs=avc1.42E01E", "video/mp4", "video/webm;codecs=vp9", "video/webm"];
+  const cands = ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"];
   if (!window.MediaRecorder) return "";
   for (const m of cands) { try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) {} }
   return "";
@@ -755,6 +766,82 @@ function roundRect(ctx, x, y, w, h, r){
   ctx.closePath();
 }
 
+/* ---------- audio: TTS narration + synthesized BGM ---------- */
+async function fetchTTS(text, key, voice){
+  const res = await fetch("https://gen.pollinations.ai/v1/audio/speech", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key },
+    body: JSON.stringify({ model: "microsoft/mai-voice-2.1-flash", input: text, voice: voice })
+  });
+  if (res.status === 401 || res.status === 403) throw new Error("Pollinations 키가 유효하지 않습니다.");
+  if (!res.ok) throw new Error("TTS 오류 " + res.status);
+  return await res.arrayBuffer();
+}
+async function makeBGMBuffer(audioCtx){
+  const sr = audioCtx.sampleRate;
+  const bpm = 116, beat = 60 / bpm, bar = beat * 4, bars = 4, dur = bar * bars;
+  const off = new OfflineAudioContext(2, Math.ceil(sr * dur), sr);
+  const master = off.createGain();
+  master.gain.value = 0.9;
+  master.connect(off.destination);
+  const chords = [
+    [261.63, 329.63, 392.0],
+    [196.0, 246.94, 392.0],
+    [220.0, 261.63, 329.63],
+    [174.61, 220.0, 261.63]
+  ];
+  function pluck(freq, t, vol, pan){
+    const o = off.createOscillator();
+    o.type = "triangle";
+    o.frequency.value = freq;
+    const g = off.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.32);
+    const p = off.createStereoPanner();
+    p.pan.value = pan;
+    o.connect(g); g.connect(p); p.connect(master);
+    o.start(t); o.stop(t + 0.4);
+  }
+  function bass(freq, t){
+    const o = off.createOscillator();
+    o.type = "sine";
+    o.frequency.value = freq / 2;
+    const g = off.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.34, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + beat * 0.95);
+    o.connect(g); g.connect(master);
+    o.start(t); o.stop(t + beat);
+  }
+  const noiseLen = Math.floor(sr * 0.05);
+  const noiseBuf = off.createBuffer(1, noiseLen, sr);
+  const nd = noiseBuf.getChannelData(0);
+  for (let i = 0; i < noiseLen; i++) nd[i] = (Math.random() * 2 - 1) * (1 - i / noiseLen);
+  function hat(t, vol){
+    const src = off.createBufferSource();
+    src.buffer = noiseBuf;
+    const f = off.createBiquadFilter();
+    f.type = "highpass"; f.frequency.value = 6500;
+    const g = off.createGain();
+    g.gain.value = vol;
+    src.connect(f); f.connect(g); g.connect(master);
+    src.start(t);
+  }
+  for (let b = 0; b < bars; b++) {
+    const ch = chords[b];
+    for (let s = 0; s < 8; s++) {
+      const t = b * bar + s * (beat / 2);
+      const note = ch[s % 3] * (s % 4 === 2 ? 2 : 1);
+      pluck(note, t, s % 2 === 0 ? 0.16 : 0.1, (s % 3 - 1) * 0.4);
+      hat(t, s % 2 === 0 ? 0.05 : 0.09);
+    }
+    bass(ch[0], b * bar);
+    bass(ch[0], b * bar + beat * 2);
+  }
+  return await off.startRendering();
+}
+
 $("#btnRender").addEventListener("click", async () => {
   if (!studioPlan) return;
   const mime = pickMime();
@@ -766,6 +853,8 @@ $("#btnRender").addEventListener("click", async () => {
   const useSub = $("#optSub").checked;
   const useFade = $("#optFade").checked;
   const useTitle = $("#optTitle").checked;
+  const useTTS = $("#optTTS").checked;
+  const useBGM = $("#optBGM").checked;
   const scenes = studioPlan.scenes;
   const total = scenes.reduce((a, s) => a + s.seconds, 0);
   const btn = $("#btnRender");
@@ -773,9 +862,52 @@ $("#btnRender").addEventListener("click", async () => {
   $("#btnImages").disabled = true;
   $("#player").style.display = "none";
   $("#btnDownload").style.display = "none";
+
+  let audioCtx = null, master = null, dest = null, bgmSrc = null, ttsSrc = null;
+  const ttsBufs = [];
+  if (useTTS || useBGM) {
+    try {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      dest = audioCtx.createMediaStreamDestination();
+      master = audioCtx.createGain();
+      master.connect(dest);
+    } catch (e) { audioCtx = null; }
+  }
+  if (audioCtx && useTTS) {
+    const key = activePolliKey();
+    if (!key) {
+      setStatus($("#studioStatus"), "Pollinations 키가 없어 내레이션은 빼고 만듭니다. 설정에 무료 키를 넣으면 읽어줍니다.", "info");
+    } else {
+      let ttsFail = 0;
+      for (let i = 0; i < scenes.length; i++) {
+        if (!scenes[i].subtitle.trim()) continue;
+        setStatus($("#studioStatus"), "내레이션 생성 중... (" + (i + 1) + "/" + scenes.length + ")", "info");
+        try {
+          const ab = await fetchTTS(scenes[i].subtitle, key, $("#pvoice").value);
+          ttsBufs[i] = await audioCtx.decodeAudioData(ab);
+        } catch (e) { ttsFail++; }
+      }
+      if (ttsFail) setStatus($("#studioStatus"), "내레이션 " + ttsFail + "개 실패 — 해당 장면은 무음으로 진행합니다.", "err");
+    }
+  }
+  if (audioCtx && useBGM) {
+    try {
+      const bgmBuf = await makeBGMBuffer(audioCtx);
+      const g = audioCtx.createGain();
+      g.gain.value = 0.2;
+      g.connect(master);
+      bgmSrc = audioCtx.createBufferSource();
+      bgmSrc.buffer = bgmBuf;
+      bgmSrc.loop = true;
+      bgmSrc.connect(g);
+    } catch (e) { bgmSrc = null; }
+  }
   setStatus($("#studioStatus"), "영상 합성 중... 실시간으로 진행돼 약 " + Math.ceil(total) + "초 걸립니다. 화면을 끄지 마세요.", "info");
 
-  const stream = canvas.captureStream(30);
+  const vstream = canvas.captureStream(30);
+  const tracks = vstream.getVideoTracks().slice();
+  if (dest) dest.stream.getAudioTracks().forEach((t) => tracks.push(t));
+  const stream = new MediaStream(tracks);
   const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 6000000 });
   const chunks = [];
   rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
@@ -784,6 +916,8 @@ $("#btnRender").addEventListener("click", async () => {
 
   const fade = useFade ? 0.35 : 0;
   const t0 = performance.now();
+  let lastIdx = -1;
+  if (bgmSrc) { try { bgmSrc.start(); } catch (e) {} }
   await new Promise((resolve) => {
     function frame(){
       const el = (performance.now() - t0) / 1000;
@@ -792,6 +926,22 @@ $("#btnRender").addEventListener("click", async () => {
       for (let i = 0; i < scenes.length; i++) {
         if (el < acc + scenes[i].seconds) { idx = i; local = el - acc; break; }
         acc += scenes[i].seconds;
+      }
+      if (idx !== lastIdx) {
+        lastIdx = idx;
+        if (audioCtx && ttsBufs[idx]) {
+          try {
+            if (ttsSrc) ttsSrc.stop();
+          } catch (e) {}
+          const src = audioCtx.createBufferSource();
+          src.buffer = ttsBufs[idx];
+          const fit = ttsBufs[idx].duration / scenes[idx].seconds;
+          src.playbackRate.value = Math.min(1.35, Math.max(1, fit));
+          src.connect(master);
+          src.start();
+          try { src.stop(audioCtx.currentTime + scenes[idx].seconds + 0.05); } catch (e) {}
+          ttsSrc = src;
+        }
       }
       const s = scenes[idx];
       ctx.fillStyle = "#000";
@@ -817,6 +967,9 @@ $("#btnRender").addEventListener("click", async () => {
   });
   rec.stop();
   await stopped;
+  try { if (bgmSrc) bgmSrc.stop(); } catch (e) {}
+  try { if (ttsSrc) ttsSrc.stop(); } catch (e) {}
+  if (audioCtx) { try { audioCtx.close(); } catch (e) {} }
 
   const type = mime.split(";")[0];
   const blob = new Blob(chunks, { type: type });
