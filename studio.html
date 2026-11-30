@@ -871,9 +871,16 @@ $("#btnRender").addEventListener("click", async () => {
   if (useTTS || useBGM) {
     try {
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      dest = audioCtx.createMediaStreamDestination();
-      master = audioCtx.createGain();
-      master.connect(dest);
+      if (audioCtx.state === "suspended") { try { await audioCtx.resume(); } catch (e) {} }
+      if (audioCtx.state !== "running") {
+        try { audioCtx.close(); } catch (e) {}
+        audioCtx = null;
+        setStatus($("#studioStatus"), "브라우저가 오디오 재생을 막아 소리 없이 저장합니다. 화면을 직접 눌러 다시 시도하면 소리가 들어갑니다.", "info");
+      } else {
+        dest = audioCtx.createMediaStreamDestination();
+        master = audioCtx.createGain();
+        master.connect(dest);
+      }
     } catch (e) { audioCtx = null; }
   }
   if (audioCtx && useTTS) {
