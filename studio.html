@@ -705,11 +705,16 @@ $("#btnImages").addEventListener("click", async () => {
 });
 
 /* ---------- video render ---------- */
-function pickMime(){
+function createRecorder(stream){
+  if (!window.MediaRecorder) return null;
   const cands = ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"];
-  if (!window.MediaRecorder) return "";
-  for (const m of cands) { try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) {} }
-  return "";
+  for (const m of cands) {
+    try {
+      if (!MediaRecorder.isTypeSupported(m)) continue;
+      return new MediaRecorder(stream, { mimeType: m, videoBitsPerSecond: 6000000 });
+    } catch (e) {}
+  }
+  try { return new MediaRecorder(stream); } catch (e) { return null; }
 }
 function drawCover(ctx, img, W, H, scale, dx, dy){
   const iw = img.width, ih = img.height;
@@ -844,8 +849,6 @@ async function makeBGMBuffer(audioCtx){
 
 $("#btnRender").addEventListener("click", async () => {
   if (!studioPlan) return;
-  const mime = pickMime();
-  if (!mime) { setStatus($("#studioStatus"), "이 브라우저는 영상 녹화(MediaRecorder)를 지원하지 않습니다. 최신 크롬/사파리에서 열어 주세요.", "err"); return; }
   const W = 720, H = 1280;
   const canvas = document.createElement("canvas");
   canvas.width = W; canvas.height = H;
@@ -908,7 +911,15 @@ $("#btnRender").addEventListener("click", async () => {
   const tracks = vstream.getVideoTracks().slice();
   if (dest) dest.stream.getAudioTracks().forEach((t) => tracks.push(t));
   const stream = new MediaStream(tracks);
-  const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 6000000 });
+  const rec = createRecorder(stream);
+  if (!rec) {
+    setStatus($("#studioStatus"), "이 브라우저는 영상 녹화(MediaRecorder)를 지원하지 않습니다. 최신 크롬/사파리에서 열어 주세요.", "err");
+    btn.disabled = false;
+    $("#btnImages").disabled = false;
+    if (audioCtx) { try { audioCtx.close(); } catch (e) {} }
+    return;
+  }
+  const mime = rec.mimeType || "video/webm";
   const chunks = [];
   rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
   const stopped = new Promise((res) => { rec.onstop = res; });
